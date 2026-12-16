@@ -8,7 +8,7 @@ public struct PaymentConfig {
     /// The branch decides: `Test` opens portaltest.qredit.tech and `Production`
     /// opens portal.qredit.tech. This line is the only difference between the
     /// two. It is not a parameter, as in the Android SDK and the web widget.
-    static let gatewayURL = "https://portaltest.qredit.tech/plugin/"
+    static let gatewayURL = "https://portal.qredit.tech/plugin/"
 
     /// What the gateway accepts as a version (`_captureClientVersion` in its
     /// nav.dart). It drops anything else without an error, and the backend
