@@ -14,6 +14,12 @@ public final class PaymentViewController: UIViewController {
     /// contract — it does not change.
     private static let gatewaySource = "qredit-payment-gateway"
 
+    private static let gatewayAddress = URLComponents(string: PaymentConfig.gatewayURL)
+
+    /// `scheme://host` of the gateway, as `location.origin` writes it.
+    private static let gatewayOrigin =
+        "\(gatewayAddress?.scheme ?? "")://\(gatewayAddress?.host ?? "")"
+
     /// Asks the gateway what closing the screen means right now. `true` in
     /// return: it dealt with it. The name is part of the gateway's contract
     /// (`HostBack` in its source), shared with the Android SDK.
@@ -39,10 +45,14 @@ public final class PaymentViewController: UIViewController {
     /// Listening to both means one gateway build drives web, Android and iOS
     /// with no user-agent branching. Duplicate payloads are de-duped here.
     ///
+    /// Only the gateway may end the session, so the script does nothing on any
+    /// other page, such as a bank's or Sadad Gate's own.
+    ///
     /// WebKit injects this on every navigation automatically, so unlike Android
     /// there is no manual re-injection.
     private static let bridgeScript = """
     (function() {
+      if (window.location.origin !== '\(gatewayOrigin)') return;
       if (window.__paymentBridgeInstalled) return;
       window.__paymentBridgeInstalled = true;
 
@@ -72,6 +82,8 @@ public final class PaymentViewController: UIViewController {
         // `message` is a shared channel: CyberSource's card form posts its own
         // events on it, some with a `status` of their own. Only the gateway's
         // carry its marker, so anything without it is not a payment result.
+        // The marker is no secret, so the listener below also checks that the
+        // message comes from this window and not from an embedded frame.
         if (requireSource && d.source !== '\(gatewaySource)') return;
 
         var s = JSON.stringify(d);
@@ -85,7 +97,7 @@ public final class PaymentViewController: UIViewController {
       });
 
       window.addEventListener('message', function(e) {
-        forward(e.data, true);
+        if (e.source === window) forward(e.data, true);
       });
     })();
     """
@@ -195,7 +207,7 @@ public final class PaymentViewController: UIViewController {
             WKUserScript(
                 source: Self.bridgeScript,
                 injectionTime: .atDocumentEnd,
-                forMainFrameOnly: false
+                forMainFrameOnly: true
             )
         )
 
@@ -402,6 +414,12 @@ public final class PaymentViewController: UIViewController {
         #endif
     }
 
+    /// Whether a page is the gateway. Others, such as a bank's or Sadad Gate's
+    /// own, can be the main page for a while and must not send a result.
+    fileprivate static func isGateway(_ origin: WKSecurityOrigin) -> Bool {
+        origin.protocol == gatewayAddress?.scheme && origin.host == gatewayAddress?.host
+    }
+
     /// Called by the JS bridge.
     fileprivate func handleBridgeMessage(_ body: Any) {
         guard let raw = body as? String,
@@ -426,33 +444,6 @@ public final class PaymentViewController: UIViewController {
 // MARK: - WKNavigationDelegate
 
 extension PaymentViewController: WKNavigationDelegate {
-
-    public func webView(
-        _ webView: WKWebView,
-        decidePolicyFor navigationAction: WKNavigationAction,
-        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
-    ) {
-        let url = navigationAction.request.url?.absoluteString ?? ""
-
-        // Legacy custom-scheme fallbacks (older gateway builds).
-        if url.hasPrefix("payment-success") {
-            decisionHandler(.cancel)
-            finish(with: .success(message: "Payment completed"))
-            return
-        }
-        if url.hasPrefix("payment-cancel") {
-            decisionHandler(.cancel)
-            finish(with: .cancel())
-            return
-        }
-        if url.hasPrefix("payment-error") {
-            decisionHandler(.cancel)
-            finish(with: .error(message: "Payment failed"))
-            return
-        }
-
-        decisionHandler(.allow)
-    }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         spinner.startAnimating()
@@ -486,7 +477,8 @@ extension PaymentViewController: WKNavigationDelegate {
     }
 
     private func handleNavigationError(_ error: Error) {
-        // A cancelled load is normal when we block a custom scheme above.
+        // A load that another one replaces is reported as cancelled. That is
+        // not a failure.
         let nsError = error as NSError
         guard nsError.code != NSURLErrorCancelled else {
             spinner.stopAnimating()
@@ -513,10 +505,13 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
-        // The bridge script runs in every frame, CyberSource's included. A
-        // payment result only ever comes from the gateway itself, which is the
-        // main frame — nothing an embedded frame posts may end the session.
-        guard message.frameInfo.isMainFrame else { return }
+        // Every frame can reach this handler, CyberSource's included. A payment
+        // result only ever comes from the gateway itself, in the main frame:
+        // nothing an embedded frame or an outside page posts may end the
+        // session.
+        guard message.frameInfo.isMainFrame,
+              PaymentViewController.isGateway(message.frameInfo.securityOrigin)
+        else { return }
         delegate?.handleBridgeMessage(message.body)
     }
 }

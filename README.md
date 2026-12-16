@@ -60,6 +60,9 @@ only, up to 32 characters. An empty or invalid value returns an error result
 No `Info.plist` changes needed — the gateway is HTTPS, so App Transport
 Security is satisfied out of the box.
 
+Confirm a payment on your server before you deliver the order. The result in the
+app is for the screen, not proof of payment.
+
 ### Leaving the payment screen
 
 The Close button asks the checkout first. After a payment has gone through it
@@ -76,6 +79,11 @@ payer can always leave.
 - `serverURL:` and `PaymentConfig.defaultServerURL` are gone. The package
   decides which gateway opens, as in the Android SDK and the web widget. See
   [Branches](#branches).
+
+**Security:** a payment result is now taken only from the gateway's own page. An
+embedded frame could copy the gateway's marker, or open an old `payment-success`
+link, and end the session with a result of its own. Those links are gone; no
+gateway uses them.
 
 Also fixed: closing the screen after a payment reported `.cancel`, the title
 was unreadable in apps that style their navigation bars, and a `+` in the token
