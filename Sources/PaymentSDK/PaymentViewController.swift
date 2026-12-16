@@ -14,6 +14,21 @@ public final class PaymentViewController: UIViewController {
     /// contract — it does not change.
     private static let gatewaySource = "qredit-payment-gateway"
 
+    /// Asks the gateway what closing the screen means right now. `true` in
+    /// return: it dealt with it. The name is part of the gateway's contract
+    /// (`HostBack` in its source), shared with the Android SDK.
+    private static let closeQuestion =
+        "typeof window.qreditCheckoutBack === 'function'"
+        + " && window.qreditCheckoutBack(true) === true"
+
+    /// How long the page gets to answer ``closeQuestion`` before we cancel.
+    private static let gatewayAnswerTimeout: TimeInterval = 1.5
+
+    /// Title and close button. Matches the gateway's own header and Android.
+    private static let headerInk = UIColor(
+        red: 15 / 255, green: 23 / 255, blue: 42 / 255, alpha: 1
+    )
+
     /// Listens on BOTH transports the gateway may use:
     ///
     ///  1. `payment-result` CustomEvent — the SDK/WebView path.
@@ -81,6 +96,7 @@ public final class PaymentViewController: UIViewController {
     private let callbacks: PaymentCallbacks
     private var didFinish = false
     private var didFireOnLoad = false
+    private var isAskingGateway = false
 
     // MARK: - Views
 
@@ -122,13 +138,8 @@ public final class PaymentViewController: UIViewController {
         super.viewDidLoad()
 
         view.backgroundColor = .systemBackground
-        title = "Payment"
-        navigationItem.leftBarButtonItem = UIBarButtonItem(
-            barButtonSystemItem: .close,
-            target: self,
-            action: #selector(closeTapped)
-        )
 
+        setupHeader()
         setupWebView()
         setupOverlays()
 
@@ -141,6 +152,34 @@ public final class PaymentViewController: UIViewController {
     }
 
     // MARK: - Setup
+
+    /// Dark text on white, whatever the host app does.
+    ///
+    /// An app that styles its bars through `UINavigationBar.appearance()` had
+    /// its colours applied here too, and white titles meant for a coloured bar
+    /// came out white on white. An appearance set on the item wins over that.
+    private func setupHeader() {
+        overrideUserInterfaceStyle = .light
+        title = "Payment"
+        navigationItem.largeTitleDisplayMode = .never
+
+        let close = UIBarButtonItem(
+            barButtonSystemItem: .close,
+            target: self,
+            action: #selector(closeTapped)
+        )
+        close.tintColor = Self.headerInk
+        navigationItem.leftBarButtonItem = close
+
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = .white
+        appearance.titleTextAttributes = [.foregroundColor: Self.headerInk]
+
+        navigationItem.standardAppearance = appearance
+        navigationItem.compactAppearance = appearance
+        navigationItem.scrollEdgeAppearance = appearance
+    }
 
     private func setupWebView() {
         let controller = WKUserContentController()
@@ -227,7 +266,7 @@ public final class PaymentViewController: UIViewController {
     // MARK: - Loading
 
     private func loadPayment() {
-        guard var components = URLComponents(string: config.serverURL) else {
+        guard var components = URLComponents(string: PaymentConfig.gatewayURL) else {
             finish(with: .error(message: "Invalid gateway URL"))
             return
         }
@@ -240,6 +279,12 @@ public final class PaymentViewController: UIViewController {
         )
         components.queryItems = config.queryItems + [cacheBuster]
 
+        // URLComponents leaves `+` as it is, and the gateway reads a bare `+`
+        // in a query as a space. A clientVersion such as "1.0.0+5", or a token
+        // with a `+` in it, would arrive changed.
+        components.percentEncodedQuery = components.percentEncodedQuery?
+            .replacingOccurrences(of: "+", with: "%2B")
+
         guard let url = components.url else {
             finish(with: .error(message: "Could not build gateway URL"))
             return
@@ -251,8 +296,46 @@ public final class PaymentViewController: UIViewController {
 
     // MARK: - Actions
 
+    /// Lets the gateway answer the close button, and cancels when it has
+    /// nothing to say.
+    ///
+    /// Only the page knows where the payer is. Once a payment has gone
+    /// through, leaving is a success and not a cancel; the page then sends that
+    /// result itself, through ``handleBridgeMessage(_:)``.
+    ///
+    /// A gateway without the function, an error page and a page that does not
+    /// answer in time all end in a cancel, so the payer can always leave.
     @objc private func closeTapped() {
+        guard !didFinish, !isAskingGateway else { return }
+        isAskingGateway = true
+
+        perform(
+            #selector(gatewayDidNotAnswer),
+            with: nil,
+            afterDelay: Self.gatewayAnswerTimeout
+        )
+
+        webView.evaluateJavaScript(Self.closeQuestion) { [weak self] answer, _ in
+            guard let self = self, self.isAskingGateway else { return }
+            self.stopAskingGateway()
+            if (answer as? Bool) != true {
+                self.finish(with: .cancel())
+            }
+        }
+    }
+
+    @objc private func gatewayDidNotAnswer() {
+        stopAskingGateway()
         finish(with: .cancel())
+    }
+
+    private func stopAskingGateway() {
+        isAskingGateway = false
+        NSObject.cancelPreviousPerformRequests(
+            withTarget: self,
+            selector: #selector(gatewayDidNotAnswer),
+            object: nil
+        )
     }
 
     @objc private func retryTapped() {
@@ -275,6 +358,7 @@ public final class PaymentViewController: UIViewController {
     private func finish(with result: PaymentResult) {
         guard !didFinish else { return }
         didFinish = true
+        stopAskingGateway()
 
         switch result.status {
         case .success:

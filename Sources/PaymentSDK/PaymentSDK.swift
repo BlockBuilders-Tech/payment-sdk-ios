@@ -84,6 +84,9 @@ public enum PaymentSDK {
         let navigation = UINavigationController(rootViewController: paymentVC)
         navigation.modalPresentationStyle = .fullScreen
         navigation.isModalInPresentation = !allowSwipeToDismiss
+        // The checkout page is always light. In dark mode the bar's close
+        // button and the status bar would otherwise be drawn for a dark one.
+        navigation.overrideUserInterfaceStyle = .light
 
         presenter.present(navigation, animated: true)
     }
