@@ -89,6 +89,10 @@ Also fixed: closing the screen after a payment reported `.cancel`, the title
 was unreadable in apps that style their navigation bars, and a `+` in the token
 or any other value reached the checkout as a space.
 
+The `.cancel` message has changed from "Payment cancelled by user" to *"The
+customer closed the payment screen before completing the payment. The payment
+request was not cancelled."* Closing the screen cancels nothing on the backend.
+
 ---
 
 ## Branches
