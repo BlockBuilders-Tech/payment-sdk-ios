@@ -76,8 +76,15 @@ public struct PaymentResult {
         PaymentResult(status: .error, message: message)
     }
 
+    /// The customer left the payment screen (the close button) before paying.
+    /// Nothing is cancelled on the backend: the payment request stays as it
+    /// was, so the message must not say "cancelled".
     public static func cancel() -> PaymentResult {
-        PaymentResult(status: .cancel, message: "Payment cancelled by user")
+        PaymentResult(
+            status: .cancel,
+            message: "The customer closed the payment screen before completing the payment. "
+                + "The payment request was not cancelled."
+        )
     }
 
     // MARK: - Parsing
